@@ -159,6 +159,8 @@ class Stage:
             ]
             stage_math.clean_points(points)
         stage_store.update_state(points_json=json.dumps(points))
+        with self._lock:
+            self._note = "Сітку записано: %d точок" % len(points)
         return self.status()
 
     def save_route(self, name):

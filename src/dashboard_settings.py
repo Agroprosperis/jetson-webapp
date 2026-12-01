@@ -21,6 +21,7 @@ DEFAULT_DASHBOARD_SETTINGS = {
     "grid_score_threshold": 0.30,
     "ask_manual_spore_count": True,
     "max_run_minutes": 30,
+    "stage_panel_enabled": False,
 }
 
 
@@ -71,6 +72,11 @@ def init_schema(connection):
             "ALTER TABLE dashboard_settings ADD COLUMN max_run_minutes INTEGER NOT NULL DEFAULT 30"
         )
 
+    if not db.has_column(connection, "dashboard_settings", "stage_panel_enabled"):
+        connection.execute(
+            "ALTER TABLE dashboard_settings ADD COLUMN stage_panel_enabled INTEGER NOT NULL DEFAULT 0"
+        )
+
     if connection.execute("SELECT id FROM dashboard_settings WHERE id = 1").fetchone() is None:
         connection.execute(
             """
@@ -93,8 +99,9 @@ def init_schema(connection):
                 grid_score_threshold,
                 ask_manual_spore_count,
                 max_run_minutes,
+                stage_panel_enabled,
                 updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 1,
@@ -115,6 +122,7 @@ def init_schema(connection):
                 DEFAULT_DASHBOARD_SETTINGS["grid_score_threshold"],
                 int(DEFAULT_DASHBOARD_SETTINGS["ask_manual_spore_count"]),
                 int(DEFAULT_DASHBOARD_SETTINGS["max_run_minutes"]),
+                int(DEFAULT_DASHBOARD_SETTINGS["stage_panel_enabled"]),
                 db.utcnow_text(),
             ),
         )
@@ -146,6 +154,7 @@ def get_dashboard_settings():
             "grid_score_threshold": float(row["grid_score_threshold"]),
             "ask_manual_spore_count": bool(row["ask_manual_spore_count"]),
             "max_run_minutes": int(row["max_run_minutes"]),
+            "stage_panel_enabled": bool(row["stage_panel_enabled"]),
         }
     finally:
         connection.close()
@@ -195,6 +204,7 @@ def update_dashboard_settings(payload):
         "grid_score_threshold": current["grid_score_threshold"],
         "ask_manual_spore_count": current["ask_manual_spore_count"],
         "max_run_minutes": current["max_run_minutes"],
+        "stage_panel_enabled": current["stage_panel_enabled"],
     }
 
     if "site_name" in payload:
@@ -240,6 +250,8 @@ def update_dashboard_settings(payload):
         if minutes <= 0:
             minutes = DEFAULT_DASHBOARD_SETTINGS["max_run_minutes"]
         updated["max_run_minutes"] = max(1, min(480, minutes))
+    if "stage_panel_enabled" in payload:
+        updated["stage_panel_enabled"] = bool(payload.get("stage_panel_enabled"))
 
     connection = db.connect()
     try:
@@ -263,6 +275,7 @@ def update_dashboard_settings(payload):
                 grid_score_threshold = ?,
                 ask_manual_spore_count = ?,
                 max_run_minutes = ?,
+                stage_panel_enabled = ?,
                 updated_at = ?
             WHERE id = 1
             """,
@@ -284,6 +297,7 @@ def update_dashboard_settings(payload):
                 updated["grid_score_threshold"],
                 int(updated["ask_manual_spore_count"]),
                 int(updated["max_run_minutes"]),
+                int(updated["stage_panel_enabled"]),
                 db.utcnow_text(),
             ),
         )

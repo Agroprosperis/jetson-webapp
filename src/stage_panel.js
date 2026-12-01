@@ -18,6 +18,7 @@
   }, {});
 
   let state = null;
+  let applying = false;
 
   function setNote(text, isError) {
     noteEl.textContent = text || "";
@@ -39,9 +40,10 @@
   }
 
   function apply(next) {
+    applying = true;
     state = next;
     const pos = next.position_mm || { x: 0, y: 0 };
-    posEl.textContent = "X " + pos.x.toFixed(2) + "   Y " + pos.y.toFixed(2);
+    posEl.textContent = pos.x.toFixed(2) + ", " + pos.y.toFixed(2);
     if (next.voltage_v) {
       voltEl.textContent = "Живлення X " + next.voltage_v.x.toFixed(1) + " В, Y " + next.voltage_v.y.toFixed(1) + " В";
     } else if (next.simulated) {
@@ -56,7 +58,10 @@
     if (document.activeElement !== box.maxX) box.maxX.value = workspace.max_x;
     if (document.activeElement !== box.minY) box.minY.value = workspace.min_y;
     if (document.activeElement !== box.maxY) box.maxY.value = workspace.max_y;
-    pointsEl.textContent = (next.points || []).map((point, index) => (
+    const points = next.points || [];
+    const countEl = document.getElementById("stagePointCount");
+    if (countEl) countEl.textContent = points.length ? "(" + points.length + ")" : "";
+    pointsEl.textContent = points.map((point, index) => (
       (index + 1) + ".  " + point.x.toFixed(2) + ",  " + point.y.toFixed(2)
     )).join("\n") || "Точок ще немає";
     const selected = routesEl.value;
@@ -68,8 +73,9 @@
       routesEl.appendChild(option);
     });
     if (selected) routesEl.value = selected;
-    if (!noteEl.dataset.sticky) setNote(next.note || (next.motion_enabled ? "" : "Рух вимкнено, доки команда не перевірена на столі"), !next.motion_enabled && !next.simulated);
+    if (!noteEl.dataset.sticky) setNote(next.note || (next.motion_enabled ? "" : "Кнопки руху ще не підключені до мотора"), !next.motion_enabled && !next.simulated);
     draw();
+    applying = false;
   }
 
   function draw() {
@@ -131,6 +137,7 @@
     if (!button || !canMove) return;
     const action = button.dataset.stage;
     noteEl.dataset.sticky = "1";
+    try {
     if (action === "jog") {
       await send("/api/stage/jog", { method: "POST", body: JSON.stringify({ axis: button.dataset.axis, sign: Number(button.dataset.sign) }) });
     } else if (action === "stop") {
@@ -141,6 +148,8 @@
       await send("/api/stage/points", { method: "POST", body: "{}" });
     } else if (action === "pop") {
       await send("/api/stage/points/last", { method: "DELETE" });
+    } else if (action === "clear") {
+      await send("/api/stage/points", { method: "PUT", body: JSON.stringify({ points: [] }) });
     } else if (action === "save") {
       await send("/api/stage/routes", { method: "POST", body: JSON.stringify({ name: nameEl.value }) });
     } else if (action === "load") {
@@ -158,7 +167,11 @@
       if (second) body.second_offset = { x: Number(document.getElementById("stageOffX").value), y: Number(document.getElementById("stageOffY").value) };
       await send("/api/stage/goryaev", { method: "POST", body: JSON.stringify(body) });
     }
-    delete noteEl.dataset.sticky;
+    } catch (error) {
+      setNote(error.message || "Не вдалося заповнити сітку", true);
+    } finally {
+      delete noteEl.dataset.sticky;
+    }
   });
 
   async function saveSettings() {
@@ -181,6 +194,11 @@
     input.addEventListener("change", () => {
       if (canMove) saveSettings();
     });
+  });
+
+  routesEl.addEventListener("change", () => {
+    if (applying || !canMove || !routesEl.value) return;
+    send("/api/stage/routes/" + routesEl.value + "/load", { method: "POST", body: "{}" });
   });
 
   if (!canMove) {

@@ -152,49 +152,81 @@ button[disabled] { opacity: .5; cursor: not-allowed; }
 
 .grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-columns: 1fr;
   gap: 6px;
   flex: 1;
   position: relative;
   min-height: 0;
 }
+.grid.with-stage { grid-template-columns: minmax(0, 1fr) 272px; }
 .stage-panel {
   background: #1b1b1b;
   border-left: 1px solid #333;
-  padding: 10px;
+  padding: 10px 12px 14px;
   overflow: auto;
   font-size: 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   min-height: 0;
 }
-.stage-panel h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.stage-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.stage-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.stage-pos { font-variant-numeric: tabular-nums; color: #eee; }
+.stage-meta { color: #888; min-height: 16px; }
 .stage-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.stage-row > button, .stage-actions > button { flex: 1; }
+.stage-panel button.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 8px;
+}
+.stage-panel button.icon svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.stage-hint { color: #888; line-height: 1.35; }
 .stage-pad {
   display: grid;
-  grid-template-columns: 40px 40px 40px;
+  grid-template-columns: 52px 52px 52px;
   grid-template-areas: ". up ." "left . right" ". down .";
-  gap: 4px;
-  justify-content: start;
+  gap: 6px;
+  justify-content: center;
 }
-.stage-pad button { height: 32px; }
+.stage-pad button { height: 40px; font-weight: 600; }
 .stage-pad .up { grid-area: up; }
 .stage-pad .down { grid-area: down; }
 .stage-pad .left { grid-area: left; }
 .stage-pad .right { grid-area: right; }
-.stage-map { width: 100%; height: 150px; background: #111; border: 1px solid #333; }
+.stage-map { width: 100%; height: 140px; background: #111; border: 1px solid #333; border-radius: 8px; }
 .stage-points {
   white-space: pre;
   font-family: ui-monospace, monospace;
-  max-height: 88px;
+  max-height: 72px;
   overflow: auto;
   color: #ccc;
   margin: 0;
 }
+.stage-panel details {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  border-top: 1px solid #2e2e2e;
+  padding-top: 12px;
+}
+.stage-group { display: flex; flex-direction: column; gap: 8px; }
+.stage-group-label { color: #888; font-size: 11px; letter-spacing: .02em; }
+.stage-panel summary { cursor: pointer; color: #ddd; margin: 0; }
 .stage-panel input, .stage-panel select { background: #1a1a1a; color: #eee; border: 1px solid #444; }
 @media (max-width: 900px) {
-  .grid { grid-template-columns: 1fr; }
+  .grid.with-stage { grid-template-columns: 1fr; }
   .stage-panel { border-left: 0; border-top: 1px solid #333; max-height: 46vh; }
 }
 
@@ -365,7 +397,7 @@ select { border: 1px solid #444; }
   {% endif %}
 </header>
 
-<div class='grid'>
+<div class='grid{% if dashboard_settings.stage_panel_enabled %} with-stage{% endif %}'>
   <div class='pane'>
     <div id="videoViewport" class="video-viewport">
       <div class="zoom-controls">
@@ -376,14 +408,23 @@ select { border: 1px solid #444; }
       <video id='wf' playsinline autoplay muted controls></video>
     </div>
   </div>
+  {% if dashboard_settings.stage_panel_enabled %}
   <aside id="stagePanel" class="stage-panel" data-can-move="{{ 'true' if can_move_stage else 'false' }}">
-    <h2>Стіл</h2>
-    <div id="stageVolt">…</div>
-    <div id="stagePos">X 0.00   Y 0.00</div>
-    <div id="stageNote"></div>
+    <div class="stage-head">
+      <h2>Стіл</h2>
+      <div id="stagePos" class="stage-pos">0.00, 0.00</div>
+    </div>
+    <div id="stageVolt" class="stage-meta"></div>
+    <div id="stageNote" class="stage-meta"></div>
+    <div class="stage-pad">
+      <button type="button" class="up icon btn-secondary" data-stage="jog" data-axis="y" data-sign="1" title="Вгору"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+      <button type="button" class="left icon btn-secondary" data-stage="jog" data-axis="x" data-sign="-1" title="Вліво"><svg viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></svg></button>
+      <button type="button" class="right icon btn-secondary" data-stage="jog" data-axis="x" data-sign="1" title="Вправо"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      <button type="button" class="down icon btn-secondary" data-stage="jog" data-axis="y" data-sign="-1" title="Вниз"><svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
+    </div>
     <div class="stage-row">
-      <label>Швидкість <input id="stageSpeed" type="number" min="0.1" max="5" step="0.1" value="5" style="width:70px"> мм/с</label>
-      <label>Крок
+      <label>мм/с <input id="stageSpeed" type="number" min="0.1" max="5" step="0.1" value="5" style="width:64px"></label>
+      <label>крок
         <select id="stageStep">
           <option value="0.1">0.1</option>
           <option value="0.5" selected>0.5</option>
@@ -391,49 +432,62 @@ select { border: 1px solid #444; }
         </select>
       </label>
     </div>
-    <div class="stage-pad">
-      <button type="button" class="up btn-secondary" data-stage="jog" data-axis="y" data-sign="1">Y+</button>
-      <button type="button" class="left btn-secondary" data-stage="jog" data-axis="x" data-sign="-1">X−</button>
-      <button type="button" class="right btn-secondary" data-stage="jog" data-axis="x" data-sign="1">X+</button>
-      <button type="button" class="down btn-secondary" data-stage="jog" data-axis="y" data-sign="-1">Y−</button>
-    </div>
     <div class="stage-row">
-      <button type="button" class="btn-danger" data-stage="stop">Стоп</button>
-      <button type="button" class="btn-secondary" data-stage="zero">Тут нуль</button>
+      <button type="button" class="icon btn-danger" data-stage="stop" title="Стоп"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>
+      <button type="button" class="icon btn-secondary" data-stage="zero" title="Початок координат"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/></svg></button>
     </div>
-    <canvas id="stageMap" class="stage-map" width="276" height="150"></canvas>
-    <pre id="stagePoints" class="stage-points"></pre>
-    <div class="stage-row">
-      <button type="button" class="btn-secondary" data-stage="add">Додати точку</button>
-      <button type="button" class="btn-secondary" data-stage="pop">Прибрати останню</button>
-    </div>
-    <div class="stage-row">
-      <input id="stageRouteName" type="text" placeholder="Назва маршруту" style="flex:1">
-      <button type="button" class="btn-primary" data-stage="save">Зберегти</button>
-    </div>
-    <div class="stage-row">
-      <select id="stageRoutes" style="flex:1"></select>
-      <button type="button" class="btn-secondary" data-stage="load">Відкрити</button>
-      <button type="button" class="btn-primary" data-stage="run">Їхати</button>
-      <button type="button" class="btn-secondary" data-stage="delete">×</button>
-    </div>
-    <div class="stage-row">
-      <label>Крок сітки <input id="stageGridStep" type="number" min="0.05" max="3" step="0.05" value="0.6" style="width:64px"> мм</label>
-      <button type="button" class="btn-secondary" data-stage="goryaev">Сітка 3×3</button>
-    </div>
-    <div class="stage-row">
-      <label><input id="stageSecondGrid" type="checkbox"> друга сітка</label>
-      <input id="stageOffX" type="number" step="0.1" value="0" style="width:64px" title="Зсув X другої сітки">
-      <input id="stageOffY" type="number" step="0.1" value="0" style="width:64px" title="Зсув Y другої сітки">
-    </div>
-    <div class="stage-row">
-      Вікно мм
-      <input id="stageMinX" type="number" step="0.5" style="width:64px">
-      <input id="stageMaxX" type="number" step="0.5" style="width:64px">
-      <input id="stageMinY" type="number" step="0.5" style="width:64px">
-      <input id="stageMaxY" type="number" step="0.5" style="width:64px">
-    </div>
+    <div class="stage-hint">Поточне місце кадру стає початком. Точки маршруту рахуються від нього.</div>
+    <canvas id="stageMap" class="stage-map" width="248" height="140"></canvas>
+    <details open>
+      <summary>Маршрут</summary>
+      <pre id="stagePoints" class="stage-points"></pre>
+      <div class="stage-group">
+        <div class="stage-group-label">Точки <span id="stagePointCount"></span></div>
+        <div class="stage-row">
+          <button type="button" class="icon btn-secondary" data-stage="add" title="Додати точку"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+          <button type="button" class="icon btn-secondary" data-stage="pop" title="Прибрати останню"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 1 1 0 12h-1"/></svg></button>
+          <button type="button" class="icon btn-secondary" data-stage="clear" title="Очистити"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M8 7l1 13h6l1-13"/></svg></button>
+        </div>
+      </div>
+      <div class="stage-group">
+        <div class="stage-group-label">Зберегти маршрут</div>
+        <div class="stage-row">
+          <input id="stageRouteName" type="text" placeholder="Назва" style="flex:1; min-width:0">
+          <button type="button" class="icon btn-primary" data-stage="save" title="Зберегти"><svg viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></svg></button>
+        </div>
+      </div>
+      <div class="stage-group">
+        <div class="stage-group-label">Збережені маршрути</div>
+        <select id="stageRoutes" style="width:100%"></select>
+        <div class="stage-row">
+          <button type="button" class="icon btn-primary" data-stage="run" title="Їхати"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></svg></button>
+          <button type="button" class="icon btn-secondary" data-stage="delete" title="Видалити маршрут"><svg viewBox="0 0 24 24"><path d="M5 7h14M9 7V5h6v2M8 7l1 13h6l1-13"/></svg></button>
+        </div>
+      </div>
+    </details>
+    <details>
+      <summary>Сітка Горяєва</summary>
+      <div class="stage-row">
+        <label>крок <input id="stageGridStep" type="number" min="0.05" max="3" step="0.05" value="0.6" style="width:64px"></label>
+        <button type="button" class="icon btn-secondary" data-stage="goryaev" title="Заповнити сіткою"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg></button>
+      </div>
+      <div class="stage-row">
+        <label><input id="stageSecondGrid" type="checkbox"> друга сітка</label>
+        <input id="stageOffX" type="number" step="0.1" value="0" style="width:58px" title="Зсув X">
+        <input id="stageOffY" type="number" step="0.1" value="0" style="width:58px" title="Зсув Y">
+      </div>
+    </details>
+    <details>
+      <summary>Робоче вікно, мм</summary>
+      <div class="stage-row">
+        <input id="stageMinX" type="number" step="0.5" style="width:64px" title="X від">
+        <input id="stageMaxX" type="number" step="0.5" style="width:64px" title="X до">
+        <input id="stageMinY" type="number" step="0.5" style="width:64px" title="Y від">
+        <input id="stageMaxY" type="number" step="0.5" style="width:64px" title="Y до">
+      </div>
+    </details>
   </aside>
+  {% endif %}
 </div>
 
 <script src="/auth-client.js"></script>
@@ -1327,6 +1381,8 @@ window.addEventListener('load', async () => {
 
 window.addEventListener('beforeunload', () => { disconnectWHEP_wf(); });
 </script>
+{% if dashboard_settings.stage_panel_enabled %}
 <script src="/stage-panel.js"></script>
+{% endif %}
 </body>
 </html>
