@@ -6,6 +6,8 @@ import roboflow_settings
 import smtp_settings
 
 
+VENDOR_DIR = "/opt/web/vendor"
+
 bp = flask.Blueprint("pages", __name__)
 
 
@@ -105,3 +107,28 @@ def models_page():
         description: Authenticated user lacks permission to view the model catalog.
     """
     return flask.render_template("models.html", **page_context.build_page_context(flask.g.current_user))
+
+
+@bp.route("/vendor/<path:filename>")
+def vendor_file(filename):
+    """
+    Serve bundled static frontend assets.
+    ---
+    tags:
+      - Static
+    parameters:
+      - name: filename
+        in: path
+        type: string
+        required: true
+        description: Relative asset path within the bundled vendor directory.
+    responses:
+      200:
+        description: Static asset response.
+      404:
+        description: Asset not found.
+    """
+    try:
+        return flask.send_from_directory(VENDOR_DIR, filename)
+    except Exception as e:
+        return flask.jsonify({"error": str(e)}), 404
