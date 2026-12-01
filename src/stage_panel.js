@@ -96,6 +96,10 @@
     if (document.activeElement !== box.maxX) box.maxX.value = workspace.max_x;
     if (document.activeElement !== box.minY) box.minY.value = workspace.min_y;
     if (document.activeElement !== box.maxY) box.maxY.value = workspace.max_y;
+    Object.values(box).forEach((input) => { input.disabled = !canMove || Boolean(next.limits_found); });
+    document.getElementById("stageLimitsHint").textContent = next.limits_found
+      ? "Межі знайдено кінцевиками: вікно — весь хід мінус 1 мм з кожного боку."
+      : "Межі ще не знайдено: вікно рахується від нуля і задається вручну.";
     const points = next.points || [];
     const countEl = document.getElementById("stagePointCount");
     if (countEl) countEl.textContent = points.length ? "(" + points.length + ")" : "";
@@ -214,6 +218,10 @@
         return;
       }
       await send("/api/stage/goto", { method: "POST", body: JSON.stringify({ x: Number(x), y: Number(y) }) });
+    } else if (action === "limits") {
+      if (!window.confirm("Стіл проїде до обох кінцевиків по кожній осі, це до 2 хвилин. Нічого не має заважати ходу. Продовжити?")) return;
+      markMoving();
+      await send("/api/stage/limits", { method: "POST", body: "{}" });
     } else if (action === "stop") {
       await send("/api/stage/stop", { method: "POST", body: "{}" });
     } else if (action === "zero") {

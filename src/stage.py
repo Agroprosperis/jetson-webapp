@@ -19,6 +19,18 @@ PROFILE_VELOCITY = 0x03F8
 PROFILE_ACCEL = 0x03FC
 PROFILE_DECEL = 0x03FE
 PROFILE_POSITION_MODE = 1
+HOMING_MODE = 6
+HOMING_METHOD = 0x0416
+HOMING_SWITCH_SPEED = 0x0417
+HOMING_ZERO_SPEED = 0x0419
+HOMING_ACCEL = 0x041B
+NEGATIVE_LIMIT_HOMING = 17
+POSITIVE_LIMIT_HOMING = 18
+HOMING_SPEED_MM_S = 2.0
+HOMING_TIMEOUT_SECONDS = 120
+LIMIT_MARGIN_MM = 1.0
+MIN_TRAVEL_MM = 30.0
+MAX_TRAVEL_MM = 85.0
 # 608Fh reads 131072 counts per turn, gear 1:1, lead screw 1 mm.
 UNITS_PER_MM = 131072
 ACCEL_MM_S2 = 4.0
@@ -92,7 +104,8 @@ class Stage:
             "axes_config": state["axes"],
             "speed_mm_s": state["speed_mm_s"],
             "step_mm": state["step_mm"],
-            "workspace_mm": state["workspace_mm"],
+            "workspace_mm": self._workspace(state),
+            "limits_found": state["limits_mm"] is not None,
             "zero_set": state["zero_set"],
             "points": state["points"],
             "routes": stage_store.list_routes(),
@@ -151,7 +164,7 @@ class Stage:
         return self._move_now(state, target)
 
     def _move_now(self, state, target):
-        self._require_inside(target, state["workspace_mm"])
+        self._require_inside(target, self._workspace(state))
         self._claim("Стіл уже їде")
         try:
             self._prepare_axes(state["speed_mm_s"])
@@ -264,7 +277,7 @@ class Stage:
             raise ValueError("Маршрут порожній")
         speed = state["speed_mm_s"] if speed_mm_s is None else stage_math.clean_speed(speed_mm_s)
         for point in points:
-            self._require_inside(point, state["workspace_mm"])
+            self._require_inside(point, self._workspace(state))
         self._require_motion(state)
         self._claim("Стіл уже їде")
         with self._lock:
@@ -283,7 +296,7 @@ class Stage:
                 if self._stop.is_set():
                     break
                 state = stage_store.get_state()
-                self._require_inside(point, state["workspace_mm"])
+                self._require_inside(point, self._workspace(state))
                 self._require_motion(state)
                 self._go_to(state, point, speed)
                 if self._stop.wait(SETTLE_SECONDS):
@@ -300,6 +313,96 @@ class Stage:
             self._release_axes()
             with self._lock:
                 self._busy = False
+
+    def find_limits(self):
+        if self.simulated:
+            raise StageError("Стіл не підключений до цього комп'ютера")
+        if not self.motion_enabled:
+            raise StageError(MOTION_BLOCKED)
+        self._claim("Стіл уже їде")
+        with self._lock:
+            self._note = "Шукаю межі ходу"
+        threading.Thread(target=self._limits_worker, daemon=True).start()
+        return self.status()
+
+    def _limits_worker(self):
+        try:
+            limits = {slave: self._find_axis_limits(slave) for slave in (SLAVE_X, SLAVE_Y)}
+            stage_store.update_state(
+                limit_min_1=limits[1][0],
+                limit_max_1=limits[1][1],
+                limit_min_2=limits[2][0],
+                limit_max_2=limits[2][1],
+                limits_set=1,
+                zero_set=0,
+            )
+            self._prepare_axes(HOMING_SPEED_MM_S)
+            for slave, (low, high) in limits.items():
+                start = self._read_position_units(slave)
+                self._move_axis(slave, start, round((low + high) / 2 * UNITS_PER_MM) - start, HOMING_SPEED_MM_S)
+            with self._lock:
+                self._note = "Межі знайдено: вісь %d — %.1f мм, вісь %d — %.1f мм" % (
+                    SLAVE_X, limits[SLAVE_X][1] - limits[SLAVE_X][0],
+                    SLAVE_Y, limits[SLAVE_Y][1] - limits[SLAVE_Y][0],
+                )
+        except Exception as exc:
+            with self._lock:
+                self._note = str(exc)
+        finally:
+            self._release_axes()
+            with self._lock:
+                self._busy = False
+
+    def _find_axis_limits(self, slave):
+        self.link.write_registers(slave, MODE, [HOMING_MODE])
+        time.sleep(0.05)
+        if self.link.read_holding(slave, MODE_DISPLAY, 1)[0] != HOMING_MODE:
+            raise StageError("Вісь %d не перейшла в режим пошуку нуля" % slave)
+        self._write32(slave, HOMING_SWITCH_SPEED, round(HOMING_SPEED_MM_S * UNITS_PER_MM))
+        self._write32(slave, HOMING_ZERO_SPEED, round(HOMING_SPEED_MM_S / 10 * UNITS_PER_MM))
+        self._write32(slave, HOMING_ACCEL, round(ACCEL_MM_S2 * UNITS_PER_MM))
+        for word in (6, 7, 0x0F):
+            self.link.write_registers(slave, CONTROLWORD, [word])
+            time.sleep(0.15)
+        status = self.link.read_holding(slave, STATUSWORD, 1)[0]
+        if status & 0x6F != 0x27:
+            raise StageError("Вісь %d не ввімкнулась (стан 0x%04X)" % (slave, status))
+        self._home(slave, NEGATIVE_LIMIT_HOMING)
+        travel = self._home(slave, POSITIVE_LIMIT_HOMING) / UNITS_PER_MM
+        self.link.write_registers(slave, CONTROLWORD, [6])
+        if not MIN_TRAVEL_MM <= travel <= MAX_TRAVEL_MM:
+            raise StageError("Вісь %d: незвичний хід %.1f мм" % (slave, travel))
+        return (round(-travel, 4), 0.0)
+
+    def _home(self, slave, method):
+        self.link.write_registers(slave, CONTROLWORD, [0x0F])
+        self.link.write_registers(slave, HOMING_METHOD, [method])
+        time.sleep(0.05)
+        self.link.write_registers(slave, CONTROLWORD, [0x1F])
+        deadline = time.time() + HOMING_TIMEOUT_SECONDS
+        last = self._read_position_units(slave)
+        settled = 0
+        time.sleep(0.3)
+        while True:
+            if self._stop.is_set():
+                raise StageError("Зупинено")
+            time.sleep(0.1)
+            status = self.link.read_holding(slave, STATUSWORD, 1)[0]
+            position = self._read_position_units(slave)
+            if status & 0x08:
+                raise StageError("Аварія осі %d (стан 0x%04X)" % (slave, status))
+            if status & 0x2000:
+                raise StageError("Вісь %d не знайшла кінцевик" % slave)
+            if status & 0x1000 and status & 0x0400 and abs(position) <= ARRIVE_TOLERANCE_UNITS * 10:
+                settled += 1
+                if settled >= 2:
+                    return last
+                continue
+            settled = 0
+            if abs(position) > UNITS_PER_MM:
+                last = position
+            if time.time() > deadline:
+                raise StageError("Вісь %d не дійшла до кінцевика" % slave)
 
     def _claim(self, busy_message):
         with self._lock:
@@ -418,8 +521,22 @@ class Stage:
     def _require_motion(self, state):
         if not self.motion_enabled:
             raise StageError(MOTION_BLOCKED)
-        if not self.simulated and not state["zero_set"]:
-            raise StageError("Спочатку поставте нуль у кадрі")
+        if not self.simulated and not state["zero_set"] and state["limits_mm"] is None:
+            raise StageError("Спочатку поставте нуль у кадрі або знайдіть межі")
+
+    def _workspace(self, state):
+        limits = state["limits_mm"]
+        if limits is None or self.simulated:
+            return state["workspace_mm"]
+        zero = state["zero_mm"] if state["zero_set"] else {"x": 0.0, "y": 0.0}
+        signs = self._axis_signs(state)
+        box = {}
+        for axis, slave in self._axis_slaves(state).items():
+            low, high = limits[slave]
+            ends = (signs[axis] * (low + LIMIT_MARGIN_MM), signs[axis] * (high - LIMIT_MARGIN_MM))
+            box["min_" + axis] = round(min(ends) - zero[axis], 4)
+            box["max_" + axis] = round(max(ends) - zero[axis], 4)
+        return box
 
     def _require_inside(self, point, workspace):
         if not stage_math.inside_workspace(point["x"], point["y"], workspace):

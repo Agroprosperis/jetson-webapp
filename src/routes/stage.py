@@ -128,6 +128,12 @@ def api_stage_delete_route(route_id):
     return _call(lambda: stage.get_stage().delete_route(route_id))
 
 
+@bp.route("/api/stage/limits", methods=["POST"])
+@auth.require_permission("stage:move")
+def api_stage_find_limits():
+    return _call(lambda: stage.get_stage().find_limits())
+
+
 @bp.route("/api/stage/run", methods=["POST"])
 @auth.require_permission("stage:move")
 def api_stage_run():

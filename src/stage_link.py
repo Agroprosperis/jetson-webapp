@@ -97,12 +97,26 @@ class ModbusRtu:
             return self._xfer_unlocked(payload, timeout)
 
     def _xfer_unlocked(self, payload, timeout=0.2):
+        try:
+            return self._exchange(payload, timeout)
+        except OSError:
+            self.close()
+            raise
+
+    def _exchange(self, payload, timeout):
         self.open()
         crc = crc16(payload)
         frame = payload + bytes([crc & 0xFF, (crc >> 8) & 0xFF])
         termios.tcflush(self._fd, termios.TCIFLUSH)
         time.sleep(0.008)
-        os.write(self._fd, frame)
+        deadline = time.time() + timeout
+        while frame:
+            try:
+                frame = frame[os.write(self._fd, frame):]
+            except BlockingIOError:
+                if time.time() > deadline:
+                    raise ModbusError("порт столу зайнятий")
+                select.select([], [self._fd], [], 0.02)
         buf = b""
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -111,7 +125,10 @@ class ModbusRtu:
                 if buf:
                     break
                 continue
-            chunk = os.read(self._fd, 256)
+            try:
+                chunk = os.read(self._fd, 256)
+            except BlockingIOError:
+                continue
             if chunk:
                 buf += chunk
                 deadline = time.time() + 0.025

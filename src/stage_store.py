@@ -2,6 +2,7 @@ import json
 
 import db
 
+LIMIT_COLUMNS = ("limit_min_1", "limit_max_1", "limit_min_2", "limit_max_2")
 
 def init_schema(connection):
     connection.executescript(
@@ -31,10 +32,15 @@ def init_schema(connection):
         );
         """
     )
-    for column in ("swap_xy", "invert_x", "invert_y"):
+    for column in ("swap_xy", "invert_x", "invert_y", "limits_set"):
         if not db.has_column(connection, "stage_state", column):
             connection.execute(
                 "ALTER TABLE stage_state ADD COLUMN %s INTEGER NOT NULL DEFAULT 0" % column
+            )
+    for column in LIMIT_COLUMNS:
+        if not db.has_column(connection, "stage_state", column):
+            connection.execute(
+                "ALTER TABLE stage_state ADD COLUMN %s REAL NOT NULL DEFAULT 0" % column
             )
     if connection.execute("SELECT id FROM stage_state WHERE id = 1").fetchone() is None:
         connection.execute(
@@ -62,6 +68,10 @@ def _state_from_row(row):
             "invert_x": bool(row["invert_x"]),
             "invert_y": bool(row["invert_y"]),
         },
+        "limits_mm": {
+            1: (row["limit_min_1"], row["limit_max_1"]),
+            2: (row["limit_min_2"], row["limit_max_2"]),
+        } if row["limits_set"] else None,
     }
 
 
@@ -93,7 +103,8 @@ def update_state(**fields):
         "swap_xy",
         "invert_x",
         "invert_y",
-    }
+        "limits_set",
+    } | set(LIMIT_COLUMNS)
     unknown = set(fields) - allowed
     if unknown:
         raise ValueError("Невідоме поле стану столу")
