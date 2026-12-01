@@ -71,6 +71,27 @@ class ModbusRtu:
             raise ModbusError("коротка відповідь осі %s" % slave)
         return [(data[index] << 8) | data[index + 1] for index in range(0, len(data), 2)]
 
+    def write_registers(self, slave, address, values):
+        count = len(values)
+        payload = bytes([
+            slave,
+            0x10,
+            (address >> 8) & 0xFF,
+            address & 0xFF,
+            0,
+            count,
+            count * 2,
+        ]) + b"".join(bytes([(value >> 8) & 0xFF, value & 0xFF]) for value in values)
+        response = self._xfer(payload)
+        if len(response) < 5 or response[0] != slave:
+            raise ModbusError("вісь %s не відповіла на запис" % slave)
+        if response[1] & 0x80:
+            raise ModbusError("вісь %s відхилила запис (код %s)" % (slave, response[2]))
+        if crc16(response[:-2]) != (response[-2] | (response[-1] << 8)):
+            raise ModbusError("помилка контрольної суми")
+        if response[:6] != payload[:6]:
+            raise ModbusError("вісь %s відповіла не на той запис" % slave)
+
     def _xfer(self, payload, timeout=0.2):
         with self._lock:
             return self._xfer_unlocked(payload, timeout)

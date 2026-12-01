@@ -106,6 +106,12 @@ else
   echo "TLS/Caddy enabled for https://${TILLETIA_IDS_HOST}:9443 -> 127.0.0.1:8000"
 fi
 
+STAGE_MOTION_FILE="$TILLETIA_CONFIG_ROOT/stage-motion"
+if [[ -f "$STAGE_MOTION_FILE" ]]; then
+  export TILLETIA_STAGE_MOTION="$(tr -d '[:space:]' < "$STAGE_MOTION_FILE")"
+  echo "Stage motion: TILLETIA_STAGE_MOTION=$TILLETIA_STAGE_MOTION"
+fi
+
 docker compose -f "$COMPOSE_FILE" up --build --remove-orphans -d
 
 echo "Started services"

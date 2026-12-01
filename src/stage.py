@@ -9,11 +9,26 @@ import stage_store
 
 
 VOLTAGE_REGISTER = 0x0178
+CONTROLWORD = 0x0380
+STATUSWORD = 0x0381
+MODE = 0x03C2
+MODE_DISPLAY = 0x03C3
+POSITION = 0x03C8
+TARGET = 0x03E7
+PROFILE_VELOCITY = 0x03F8
+PROFILE_ACCEL = 0x03FC
+PROFILE_DECEL = 0x03FE
+PROFILE_POSITION_MODE = 1
+# 608Fh reads 131072 counts per turn, gear 1:1, lead screw 1 mm.
+UNITS_PER_MM = 131072
+ACCEL_MM_S2 = 4.0
+ARRIVE_TOLERANCE_UNITS = 1311
+MIN_MOVE_UNITS = 13
 SLAVE_X = 1
 SLAVE_Y = 2
 SETTLE_SECONDS = 0.3
 MOTION_BLOCKED = (
-    "Рух столу ще не підтверджено на залізі. "
+    "Рух столу вимкнений на цьому комп'ютері. "
     "Див. docs/stage/README.md"
 )
 
@@ -44,8 +59,18 @@ class Stage:
 
     def status(self):
         state = stage_store.get_state()
-        user = self._user_position(state)
         voltage = self._voltage_cached()
+        machine = None
+        if not self.simulated:
+            try:
+                machine = self._machine_position(state)
+            except (OSError, stage_link.ModbusError):
+                pass
+        if machine is None:
+            source = "simulated" if self.simulated else "commanded"
+            machine = state["machine_mm"]
+        else:
+            source = "encoder"
         with self._lock:
             busy = self._busy
             note = self._note
@@ -56,8 +81,8 @@ class Stage:
             "busy": busy,
             "note": note,
             "voltage_v": voltage,
-            "position_mm": user,
-            "position_source": "simulated" if self.simulated else "commanded",
+            "position_mm": self._user_position(state, machine),
+            "position_source": source,
             "speed_mm_s": state["speed_mm_s"],
             "step_mm": state["step_mm"],
             "workspace_mm": state["workspace_mm"],
@@ -93,44 +118,58 @@ class Stage:
         if axis not in ("x", "y"):
             raise ValueError("Вісь x або y")
         sign = 1 if int(sign) >= 0 else -1
-        with self._lock:
-            if self._busy:
-                raise StageError("Стіл уже їде маршрутом")
-            state = stage_store.get_state()
-            user = self._user_position(state)
-            step = state["step_mm"] * sign
-            target = {"x": user["x"], "y": user["y"]}
-            target[axis] = round(user[axis] + step, 4)
-            self._require_inside(target, state["workspace_mm"])
-            self._require_motion()
-            self._set_machine_target(state, target)
-            self._note = ""
+        state = stage_store.get_state()
+        self._require_motion(state)
+        user = self._user_position(state, self._machine_position(state))
+        target = {"x": user["x"], "y": user["y"]}
+        target[axis] = round(user[axis] + state["step_mm"] * sign, 4)
+        self._require_inside(target, state["workspace_mm"])
+        self._claim("Стіл уже їде маршрутом")
+        try:
+            self._prepare_axes(state["speed_mm_s"])
+            self._go_to(state, target, state["speed_mm_s"])
+            with self._lock:
+                self._note = ""
+        finally:
+            self._release_axes()
+            with self._lock:
+                self._busy = False
         return self.status()
 
     def stop(self):
         self._stop.set()
+        if not self.simulated:
+            for slave in (SLAVE_X, SLAVE_Y):
+                for word in (2, 0):
+                    try:
+                        self.link.write_registers(slave, CONTROLWORD, [word])
+                    except (OSError, stage_link.ModbusError):
+                        pass
         with self._lock:
             self._note = "Зупинено"
-            self._busy = False
         return self.status()
 
     def set_zero(self):
         with self._lock:
             if self._busy:
                 raise StageError("Спочатку зупиніть маршрут")
-            state = stage_store.get_state()
-            stage_store.update_state(
-                zero_x=state["machine_mm"]["x"],
-                zero_y=state["machine_mm"]["y"],
-                zero_set=1,
-            )
+        state = stage_store.get_state()
+        machine = self._machine_position(state)
+        stage_store.update_state(
+            machine_x=machine["x"],
+            machine_y=machine["y"],
+            zero_x=machine["x"],
+            zero_y=machine["y"],
+            zero_set=1,
+        )
+        with self._lock:
             self._note = "Нуль поставлено в поточному кадрі"
         return self.status()
 
     def add_point(self, point=None):
         state = stage_store.get_state()
         if point is None:
-            current = self._user_position(state)
+            current = self._user_position(state, self._machine_position(state))
         else:
             current = stage_math.clean_points([point])[0]
         points = state["points"] + [current]
@@ -198,12 +237,9 @@ class Stage:
         speed = state["speed_mm_s"] if speed_mm_s is None else stage_math.clean_speed(speed_mm_s)
         for point in points:
             self._require_inside(point, state["workspace_mm"])
-        self._require_motion()
+        self._require_motion(state)
+        self._claim("Стіл уже їде")
         with self._lock:
-            if self._busy:
-                raise StageError("Стіл уже їде")
-            self._stop.clear()
-            self._busy = True
             self._note = "Їде маршрут"
         threading.Thread(
             target=self._run_worker,
@@ -214,10 +250,14 @@ class Stage:
 
     def _run_worker(self, points, speed):
         try:
+            self._prepare_axes(speed)
             for point in points:
                 if self._stop.is_set():
                     break
-                self._move_user_to(point)
+                state = stage_store.get_state()
+                self._require_inside(point, state["workspace_mm"])
+                self._require_motion(state)
+                self._go_to(state, point, speed)
                 if self._stop.wait(SETTLE_SECONDS):
                     break
             with self._lock:
@@ -229,36 +269,113 @@ class Stage:
             with self._lock:
                 self._note = str(exc)
         finally:
+            self._release_axes()
             with self._lock:
                 self._busy = False
 
-    def _move_user_to(self, target):
+    def _claim(self, busy_message):
         with self._lock:
+            if self._busy:
+                raise StageError(busy_message)
+            self._stop.clear()
+            self._busy = True
+
+    def _go_to(self, state, user_target, speed):
+        zero = state["zero_mm"] if state["zero_set"] else {"x": 0.0, "y": 0.0}
+        if self.simulated:
+            stage_store.update_state(
+                machine_x=round(user_target["x"] + zero["x"], 4),
+                machine_y=round(user_target["y"] + zero["y"], 4),
+            )
+            return
+        for axis, slave in (("x", SLAVE_X), ("y", SLAVE_Y)):
             if self._stop.is_set():
+                raise StageError("Зупинено")
+            start = self._read_position_units(slave)
+            target = round((user_target[axis] + zero[axis]) * UNITS_PER_MM)
+            if abs(target - start) > MIN_MOVE_UNITS:
+                self._move_axis(slave, start, target - start, speed)
+
+    def _prepare_axes(self, speed):
+        if self.simulated:
+            return
+        velocity = round(speed * UNITS_PER_MM)
+        accel = round(ACCEL_MM_S2 * UNITS_PER_MM)
+        for slave in (SLAVE_X, SLAVE_Y):
+            self.link.write_registers(slave, MODE, [PROFILE_POSITION_MODE])
+            time.sleep(0.05)
+            if self.link.read_holding(slave, MODE_DISPLAY, 1)[0] != PROFILE_POSITION_MODE:
+                raise StageError("Вісь %d не перейшла в режим позиціювання" % slave)
+            self._write32(slave, PROFILE_VELOCITY, velocity)
+            self._write32(slave, PROFILE_ACCEL, accel)
+            self._write32(slave, PROFILE_DECEL, accel)
+            for word in (6, 7, 0x4F):
+                self.link.write_registers(slave, CONTROLWORD, [word])
+                time.sleep(0.15)
+            status = self.link.read_holding(slave, STATUSWORD, 1)[0]
+            if status & 0x6F != 0x27:
+                raise StageError("Вісь %d не ввімкнулась (стан 0x%04X)" % (slave, status))
+
+    def _move_axis(self, slave, start, delta, speed):
+        self._write32(slave, TARGET, delta)
+        self.link.write_registers(slave, CONTROLWORD, [0x5F])
+        time.sleep(0.1)
+        self.link.write_registers(slave, CONTROLWORD, [0x4F])
+        expected = start + delta
+        seconds = abs(delta) / UNITS_PER_MM / speed + speed / ACCEL_MM_S2 * 2 + 3
+        deadline = time.time() + seconds
+        while True:
+            if self._stop.is_set():
+                raise StageError("Зупинено")
+            time.sleep(0.05)
+            status = self.link.read_holding(slave, STATUSWORD, 1)[0]
+            if status & 0x08:
+                raise StageError("Аварія осі %d (стан 0x%04X)" % (slave, status))
+            position = self._read_position_units(slave)
+            if status & 0x0400 and abs(position - expected) <= ARRIVE_TOLERANCE_UNITS:
                 return
-            state = stage_store.get_state()
-            self._require_inside(target, state["workspace_mm"])
-            self._require_motion()
-            self._set_machine_target(state, target)
+            if time.time() > deadline:
+                raise StageError("Вісь %d не дійшла до точки" % slave)
 
-    def _set_machine_target(self, state, user_target):
-        zero_x = state["zero_mm"]["x"] if state["zero_set"] else 0.0
-        zero_y = state["zero_mm"]["y"] if state["zero_set"] else 0.0
-        stage_store.update_state(
-            machine_x=round(user_target["x"] + zero_x, 4),
-            machine_y=round(user_target["y"] + zero_y, 4),
-        )
+    def _release_axes(self):
+        if self.simulated:
+            return
+        for slave in (SLAVE_X, SLAVE_Y):
+            for word in (2, 0):
+                try:
+                    self.link.write_registers(slave, CONTROLWORD, [word])
+                except (OSError, stage_link.ModbusError):
+                    pass
+                time.sleep(0.05)
 
-    def _require_motion(self):
+    def _write32(self, slave, address, value):
+        value &= 0xFFFFFFFF
+        self.link.write_registers(slave, address, [value >> 16, value & 0xFFFF])
+
+    def _read_position_units(self, slave):
+        high, low = self.link.read_holding(slave, POSITION, 2)
+        value = (high << 16) | low
+        return value - 0x100000000 if value >= 0x80000000 else value
+
+    def _machine_position(self, state):
+        if self.simulated:
+            return state["machine_mm"]
+        return {
+            "x": round(self._read_position_units(SLAVE_X) / UNITS_PER_MM, 4),
+            "y": round(self._read_position_units(SLAVE_Y) / UNITS_PER_MM, 4),
+        }
+
+    def _require_motion(self, state):
         if not self.motion_enabled:
             raise StageError(MOTION_BLOCKED)
+        if not self.simulated and not state["zero_set"]:
+            raise StageError("Спочатку поставте нуль у кадрі")
 
     def _require_inside(self, point, workspace):
         if not stage_math.inside_workspace(point["x"], point["y"], workspace):
             raise StageError("Точка поза робочим вікном столу")
 
-    def _user_position(self, state):
-        machine = state["machine_mm"]
+    def _user_position(self, state, machine):
         if not state["zero_set"]:
             return {"x": machine["x"], "y": machine["y"]}
         return {

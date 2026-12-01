@@ -73,7 +73,7 @@
       routesEl.appendChild(option);
     });
     if (selected) routesEl.value = selected;
-    if (!noteEl.dataset.sticky) setNote(next.note || (next.motion_enabled ? "" : "Кнопки руху ще не підключені до мотора"), !next.motion_enabled && !next.simulated);
+    if (!noteEl.dataset.sticky) setNote(next.note || (next.motion_enabled ? "" : "Рух столу вимкнений на цьому комп'ютері"), !next.motion_enabled && !next.simulated);
     draw();
     applying = false;
   }
