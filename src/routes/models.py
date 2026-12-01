@@ -12,6 +12,7 @@ from model_manager import (
     ModelNotFoundError,
     ModelValidationError,
 )
+from pipeline_runtime import runtime
 
 
 LOGGER = logging.getLogger("app")
@@ -497,3 +498,72 @@ def api_model_compile_status(job_id):
         return flask.jsonify(model_manager.get_compile_job(job_id))
     except ModelNotFoundError as exc:
         return flask.jsonify({"error": str(exc)}), 404
+
+
+@bp.route("/api/model-delete", methods=["POST"])
+@auth.require_permission("models:manage")
+def api_model_delete():
+    """
+    Delete all stored artifacts for a catalog model.
+    ---
+    tags:
+      - Configuration
+    consumes:
+      - application/json
+    parameters:
+      - name: body
+        in: body
+        required: true
+        schema:
+          type: object
+          required:
+            - type
+            - name
+          properties:
+            type:
+              type: string
+              enum: ['ul', 'rf']
+              description: Model family.
+            name:
+              type: string
+              description: Catalog model base name.
+    responses:
+      200:
+        description: Deleted artifact list
+        schema:
+          type: object
+          properties:
+            type:
+              type: string
+            name:
+              type: string
+            deleted:
+              type: array
+              items:
+                type: string
+      400:
+        description: Invalid payload
+      404:
+        description: Model not found
+      409:
+        description: Model is currently running and cannot be deleted
+    """
+    payload = flask.request.get_json(silent=True) or {}
+
+    try:
+        return flask.jsonify(
+            model_manager.delete_model(
+                payload.get("type"),
+                payload.get("name"),
+                current_model_path=runtime.current_config.get("model_path"),
+                pipeline_running=runtime.is_running(),
+            )
+        )
+    except ModelValidationError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    except ModelNotFoundError as exc:
+        return flask.jsonify({"error": str(exc)}), 404
+    except ModelConflictError as exc:
+        return flask.jsonify({"error": str(exc)}), 409
+    except ModelManagerError as exc:
+        return flask.jsonify({"error": str(exc)}), 500
