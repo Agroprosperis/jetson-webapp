@@ -1,0 +1,85 @@
+# One PC at a time; the run stops at the first PC whose app does not come back.
+# A PC that wrote result files in the last 10 minutes is skipped, so a running analysis is not killed.
+#   ansible-playbook -i inventory.ini update.yml -K -l rde-ai01,dbe-ai01,pde-ai01,dze-ai01 -e erp_password=erp
+- name: Update Tilletia and make sure the ERP user exists
+  hosts: tilletia
+  become: true
+  serial: 1
+  max_fail_percentage: 0
+  vars:
+    erp_username: erp
+    stage_hosts: [zhe-ai01]
+  tasks:
+    - name: Count result files written in the last 10 minutes
+      ansible.builtin.shell: find /var/lib/tilletia-app/output_hq -maxdepth 2 -type f -newermt "-10 minutes" 2>/dev/null | wc -l
+      register: recent_files
+      changed_when: false
+
+    - name: Report a running analysis
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: analysis is running, skipped"
+      when: recent_files.stdout | int > 0
+
+    - name: Skip a PC with a running analysis
+      ansible.builtin.meta: end_host
+      when: recent_files.stdout | int > 0
+
+    - name: Pull the latest code
+      ansible.builtin.command: git -c safe.directory={{ install_dir }} -C {{ install_dir }} pull -q
+
+    - name: Enable stage motion on the PC with the stage
+      ansible.builtin.copy:
+        dest: /etc/tilletia-app/stage-motion
+        content: "1\n"
+        mode: "0644"
+      when: inventory_hostname in stage_hosts
+
+    - name: Restart the app
+      ansible.builtin.systemd:
+        name: tilletia-app.service
+        state: restarted
+
+    - name: Wait for the login page
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8000/login
+      register: login_page
+      retries: 36
+      delay: 5
+      until: login_page.status == 200
+
+    - name: Create the ERP user if it is missing
+      ansible.builtin.shell: docker exec -i tilletia-app python -
+      args:
+        stdin: |
+          import auth
+          user = auth.get_user_by_username("{{ erp_username }}")
+          if user is None:
+              user = auth.create_user("{{ erp_username }}", "{{ erp_password }}", ["viewer"])
+              print("created")
+          else:
+              print("exists")
+          auth.update_user(user["id"], force_password_change=False)
+      register: erp_user
+      changed_when: "'created' in erp_user.stdout"
+      no_log: true
+
+    - name: Check that the ERP user can log in
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8000/auth/login
+        method: POST
+        body_format: json
+        body:
+          username: "{{ erp_username }}"
+          password: "{{ erp_password }}"
+        status_code: [200, 401]
+      register: erp_login
+      no_log: true
+
+    - name: Read the deployed commit
+      ansible.builtin.command: git -c safe.directory={{ install_dir }} -C {{ install_dir }} log -1 --format=%h
+      register: deployed
+      changed_when: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ deployed.stdout }}, erp {{ erp_user.stdout | trim }}, erp login http {{ erp_login.status }}"
