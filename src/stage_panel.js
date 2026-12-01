@@ -5,6 +5,7 @@
   const canMove = panel.dataset.canMove === "true";
   const noteEl = document.getElementById("stageNote");
   const posEl = document.getElementById("stagePos");
+  const stateEl = document.getElementById("stageState");
   const voltEl = document.getElementById("stageVolt");
   const speedEl = document.getElementById("stageSpeed");
   const stepEl = document.getElementById("stageStep");
@@ -16,6 +17,18 @@
     acc[key] = document.getElementById("stage" + key[0].toUpperCase() + key.slice(1));
     return acc;
   }, {});
+  const axisInputs = {
+    swap_xy: document.getElementById("stageSwapXY"),
+    invert_x: document.getElementById("stageInvX"),
+    invert_y: document.getElementById("stageInvY"),
+  };
+  const jogKeys = {
+    ArrowUp: ["y", 1],
+    ArrowDown: ["y", -1],
+    ArrowLeft: ["x", -1],
+    ArrowRight: ["x", 1],
+  };
+  let jogging = false;
 
   let state = null;
   let applying = false;
@@ -23,6 +36,11 @@
   function setNote(text, isError) {
     noteEl.textContent = text || "";
     noteEl.style.color = isError ? "#fca5a5" : "#bbb";
+  }
+
+  function markMoving() {
+    stateEl.textContent = "Їде";
+    stateEl.style.color = "#fcd34d";
   }
 
   async function send(path, options) {
@@ -43,7 +61,27 @@
     applying = true;
     state = next;
     const pos = next.position_mm || { x: 0, y: 0 };
-    posEl.textContent = pos.x.toFixed(2) + ", " + pos.y.toFixed(2);
+    posEl.textContent = pos.x.toFixed(3) + ", " + pos.y.toFixed(3);
+    const parts = [next.busy ? "Їде" : "Стоїть"];
+    let fault = false;
+    if (next.axes) {
+      ["x", "y"].forEach((axis) => {
+        const info = next.axes[axis];
+        if (info && info.fault) {
+          fault = true;
+          parts.push("аварія " + axis.toUpperCase() + " (0x" + info.status_word.toString(16).padStart(4, "0") + ")");
+        }
+      });
+    } else if (!next.simulated) {
+      parts.push("стан осей невідомий");
+    }
+    parts.push(next.zero_set ? "нуль поставлено" : "нуль не поставлено");
+    stateEl.textContent = parts.join(" · ");
+    stateEl.style.color = fault ? "#fca5a5" : next.busy ? "#fcd34d" : "#bbb";
+    const axesConfig = next.axes_config || {};
+    Object.entries(axisInputs).forEach(([name, input]) => {
+      if (input && document.activeElement !== input) input.checked = Boolean(axesConfig[name]);
+    });
     if (next.voltage_v) {
       voltEl.textContent = "Живлення X " + next.voltage_v.x.toFixed(1) + " В, Y " + next.voltage_v.y.toFixed(1) + " В";
     } else if (next.simulated) {
@@ -88,7 +126,12 @@
     ctx.fillRect(0, 0, width, height);
     const points = (state.points || []).slice();
     const pos = state.position_mm || { x: 0, y: 0 };
-    const samples = points.concat([pos, { x: 0, y: 0 }]);
+    const workspace = state.workspace_mm;
+    const corners = workspace ? [
+      { x: workspace.min_x, y: workspace.min_y },
+      { x: workspace.max_x, y: workspace.max_y },
+    ] : [];
+    const samples = points.concat([pos, { x: 0, y: 0 }], corners);
     let minX = Math.min(...samples.map((point) => point.x));
     let maxX = Math.max(...samples.map((point) => point.x));
     let minY = Math.min(...samples.map((point) => point.y));
@@ -103,6 +146,28 @@
     const scale = Math.min((width - 16) / (maxX - minX), (height - 16) / (maxY - minY));
     const mapX = (x) => 8 + (x - minX) * scale;
     const mapY = (y) => height - 8 - (y - minY) * scale;
+    if (workspace) {
+      ctx.strokeStyle = "#555";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(
+        mapX(workspace.min_x),
+        mapY(workspace.max_y),
+        (workspace.max_x - workspace.min_x) * scale,
+        (workspace.max_y - workspace.min_y) * scale,
+      );
+      ctx.setLineDash([]);
+    }
+    if (state.zero_set) {
+      ctx.strokeStyle = "#22c55e";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(mapX(0) - 6, mapY(0));
+      ctx.lineTo(mapX(0) + 6, mapY(0));
+      ctx.moveTo(mapX(0), mapY(0) - 6);
+      ctx.lineTo(mapX(0), mapY(0) + 6);
+      ctx.stroke();
+    }
     ctx.strokeStyle = "#3b82f6";
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -137,9 +202,18 @@
     if (!button || !canMove) return;
     const action = button.dataset.stage;
     noteEl.dataset.sticky = "1";
+    if (action === "jog" || action === "goto" || action === "run") markMoving();
     try {
     if (action === "jog") {
       await send("/api/stage/jog", { method: "POST", body: JSON.stringify({ axis: button.dataset.axis, sign: Number(button.dataset.sign) }) });
+    } else if (action === "goto") {
+      const x = document.getElementById("stageGoX").value;
+      const y = document.getElementById("stageGoY").value;
+      if (x === "" || y === "") {
+        setNote("Вкажіть X і Y", true);
+        return;
+      }
+      await send("/api/stage/goto", { method: "POST", body: JSON.stringify({ x: Number(x), y: Number(y) }) });
     } else if (action === "stop") {
       await send("/api/stage/stop", { method: "POST", body: "{}" });
     } else if (action === "zero") {
@@ -194,6 +268,42 @@
     input.addEventListener("change", () => {
       if (canMove) saveSettings();
     });
+  });
+
+  Object.values(axisInputs).forEach((input) => {
+    if (!input) return;
+    input.addEventListener("change", () => {
+      if (!canMove) return;
+      const axes = {};
+      Object.entries(axisInputs).forEach(([name, el]) => { axes[name] = el.checked; });
+      send("/api/stage/settings", { method: "PUT", body: JSON.stringify({ axes }) });
+    });
+  });
+
+  document.addEventListener("keydown", async (event) => {
+    if (!canMove || event.ctrlKey || event.metaKey || event.altKey) return;
+    const target = event.target;
+    if (target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
+    if (event.key === " ") {
+      event.preventDefault();
+      await send("/api/stage/stop", { method: "POST", body: "{}" });
+      return;
+    }
+    const jog = jogKeys[event.key];
+    if (!jog) return;
+    event.preventDefault();
+    if (jogging) return;
+    jogging = true;
+    const body = { axis: jog[0], sign: jog[1] };
+    if (event.shiftKey) body.step_mm = Math.min(Number(stepEl.value) * 10, 5);
+    noteEl.dataset.sticky = "1";
+    markMoving();
+    try {
+      await send("/api/stage/jog", { method: "POST", body: JSON.stringify(body) });
+    } finally {
+      jogging = false;
+      delete noteEl.dataset.sticky;
+    }
   });
 
   routesEl.addEventListener("change", () => {

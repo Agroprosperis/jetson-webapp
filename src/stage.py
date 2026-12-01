@@ -61,9 +61,14 @@ class Stage:
         state = stage_store.get_state()
         voltage = self._voltage_cached()
         machine = None
+        axes = None
         if not self.simulated:
             try:
                 machine = self._machine_position(state)
+                axes = {
+                    axis: self._axis_state(slave)
+                    for axis, slave in self._axis_slaves(state).items()
+                }
             except (OSError, stage_link.ModbusError):
                 pass
         if machine is None:
@@ -83,6 +88,8 @@ class Stage:
             "voltage_v": voltage,
             "position_mm": self._user_position(state, machine),
             "position_source": source,
+            "axes": axes,
+            "axes_config": state["axes"],
             "speed_mm_s": state["speed_mm_s"],
             "step_mm": state["step_mm"],
             "workspace_mm": state["workspace_mm"],
@@ -91,8 +98,17 @@ class Stage:
             "routes": stage_store.list_routes(),
         }
 
-    def update_settings(self, speed_mm_s=None, step_mm=None, workspace_mm=None):
+    def update_settings(self, speed_mm_s=None, step_mm=None, workspace_mm=None, axes=None):
         fields = {}
+        if axes is not None:
+            current = stage_store.get_state()["axes"]
+            for name in ("swap_xy", "invert_x", "invert_y"):
+                if name in axes and bool(axes[name]) != current[name]:
+                    fields[name] = 1 if axes[name] else 0
+            if fields:
+                fields["zero_set"] = 0
+                with self._lock:
+                    self._note = "Осі змінено, поставте нуль заново"
         if speed_mm_s is not None:
             fields["speed_mm_s"] = stage_math.clean_speed(speed_mm_s)
         if step_mm is not None:
@@ -114,17 +130,29 @@ class Stage:
             stage_store.update_state(**fields)
         return self.status()
 
-    def jog(self, axis, sign):
+    def jog(self, axis, sign, step_mm=None):
         if axis not in ("x", "y"):
             raise ValueError("Вісь x або y")
         sign = 1 if int(sign) >= 0 else -1
         state = stage_store.get_state()
+        step = state["step_mm"] if step_mm is None else float(step_mm)
+        if step <= 0 or step > 5:
+            raise ValueError("Крок від 0 до 5 мм")
         self._require_motion(state)
         user = self._user_position(state, self._machine_position(state))
         target = {"x": user["x"], "y": user["y"]}
-        target[axis] = round(user[axis] + state["step_mm"] * sign, 4)
+        target[axis] = round(user[axis] + step * sign, 4)
+        return self._move_now(state, target)
+
+    def move_to(self, x_mm, y_mm):
+        state = stage_store.get_state()
+        self._require_motion(state)
+        target = stage_math.clean_points([{"x": x_mm, "y": y_mm}])[0]
+        return self._move_now(state, target)
+
+    def _move_now(self, state, target):
         self._require_inside(target, state["workspace_mm"])
-        self._claim("Стіл уже їде маршрутом")
+        self._claim("Стіл уже їде")
         try:
             self._prepare_axes(state["speed_mm_s"])
             self._go_to(state, target, state["speed_mm_s"])
@@ -288,11 +316,12 @@ class Stage:
                 machine_y=round(user_target["y"] + zero["y"], 4),
             )
             return
-        for axis, slave in (("x", SLAVE_X), ("y", SLAVE_Y)):
+        signs = self._axis_signs(state)
+        for axis, slave in self._axis_slaves(state).items():
             if self._stop.is_set():
                 raise StageError("Зупинено")
             start = self._read_position_units(slave)
-            target = round((user_target[axis] + zero[axis]) * UNITS_PER_MM)
+            target = signs[axis] * round((user_target[axis] + zero[axis]) * UNITS_PER_MM)
             if abs(target - start) > MIN_MOVE_UNITS:
                 self._move_axis(slave, start, target - start, speed)
 
@@ -360,9 +389,30 @@ class Stage:
     def _machine_position(self, state):
         if self.simulated:
             return state["machine_mm"]
+        signs = self._axis_signs(state)
         return {
-            "x": round(self._read_position_units(SLAVE_X) / UNITS_PER_MM, 4),
-            "y": round(self._read_position_units(SLAVE_Y) / UNITS_PER_MM, 4),
+            axis: round(signs[axis] * self._read_position_units(slave) / UNITS_PER_MM, 4)
+            for axis, slave in self._axis_slaves(state).items()
+        }
+
+    def _axis_slaves(self, state):
+        if state["axes"]["swap_xy"]:
+            return {"x": SLAVE_Y, "y": SLAVE_X}
+        return {"x": SLAVE_X, "y": SLAVE_Y}
+
+    def _axis_signs(self, state):
+        return {
+            "x": -1 if state["axes"]["invert_x"] else 1,
+            "y": -1 if state["axes"]["invert_y"] else 1,
+        }
+
+    def _axis_state(self, slave):
+        status = self.link.read_holding(slave, STATUSWORD, 1)[0]
+        return {
+            "slave": slave,
+            "status_word": status,
+            "enabled": status & 0x6F == 0x27,
+            "fault": bool(status & 0x08),
         }
 
     def _require_motion(self, state):

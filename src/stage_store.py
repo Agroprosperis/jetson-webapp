@@ -31,6 +31,11 @@ def init_schema(connection):
         );
         """
     )
+    for column in ("swap_xy", "invert_x", "invert_y"):
+        if not db.has_column(connection, "stage_state", column):
+            connection.execute(
+                "ALTER TABLE stage_state ADD COLUMN %s INTEGER NOT NULL DEFAULT 0" % column
+            )
     if connection.execute("SELECT id FROM stage_state WHERE id = 1").fetchone() is None:
         connection.execute(
             "INSERT INTO stage_state (id, updated_at) VALUES (1, ?)",
@@ -52,6 +57,11 @@ def _state_from_row(row):
         "zero_mm": {"x": row["zero_x"], "y": row["zero_y"]},
         "zero_set": bool(row["zero_set"]),
         "points": json.loads(row["points_json"] or "[]"),
+        "axes": {
+            "swap_xy": bool(row["swap_xy"]),
+            "invert_x": bool(row["invert_x"]),
+            "invert_y": bool(row["invert_y"]),
+        },
     }
 
 
@@ -80,6 +90,9 @@ def update_state(**fields):
         "zero_y",
         "zero_set",
         "points_json",
+        "swap_xy",
+        "invert_x",
+        "invert_y",
     }
     unknown = set(fields) - allowed
     if unknown:

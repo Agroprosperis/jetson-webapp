@@ -42,6 +42,7 @@ def api_stage_settings():
         speed_mm_s=body.get("speed_mm_s"),
         step_mm=body.get("step_mm"),
         workspace_mm=body.get("workspace_mm"),
+        axes=body.get("axes"),
     ))
 
 
@@ -49,7 +50,18 @@ def api_stage_settings():
 @auth.require_permission("stage:move")
 def api_stage_jog():
     body = flask.request.get_json(silent=True) or {}
-    return _call(lambda: stage.get_stage().jog(body.get("axis"), body.get("sign", 1)))
+    return _call(lambda: stage.get_stage().jog(
+        body.get("axis"),
+        body.get("sign", 1),
+        step_mm=body.get("step_mm"),
+    ))
+
+
+@bp.route("/api/stage/goto", methods=["POST"])
+@auth.require_permission("stage:move")
+def api_stage_goto():
+    body = flask.request.get_json(silent=True) or {}
+    return _call(lambda: stage.get_stage().move_to(body["x"], body["y"]))
 
 
 @bp.route("/api/stage/stop", methods=["POST"])

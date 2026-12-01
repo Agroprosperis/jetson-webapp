@@ -414,6 +414,7 @@ select { border: 1px solid #444; }
       <h2>Стіл</h2>
       <div id="stagePos" class="stage-pos">0.00, 0.00</div>
     </div>
+    <div id="stageState" class="stage-meta"></div>
     <div id="stageVolt" class="stage-meta"></div>
     <div id="stageNote" class="stage-meta"></div>
     <div class="stage-pad">
@@ -426,9 +427,13 @@ select { border: 1px solid #444; }
       <label>мм/с <input id="stageSpeed" type="number" min="0.1" max="5" step="0.1" value="5" style="width:64px"></label>
       <label>крок
         <select id="stageStep">
+          <option value="0.01">0.01</option>
+          <option value="0.05">0.05</option>
           <option value="0.1">0.1</option>
           <option value="0.5" selected>0.5</option>
           <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="5">5</option>
         </select>
       </label>
     </div>
@@ -436,7 +441,12 @@ select { border: 1px solid #444; }
       <button type="button" class="icon btn-danger" data-stage="stop" title="Стоп"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>
       <button type="button" class="icon btn-secondary" data-stage="zero" title="Початок координат"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/></svg></button>
     </div>
-    <div class="stage-hint">Поточне місце кадру стає початком. Точки маршруту рахуються від нього.</div>
+    <div class="stage-row">
+      <input id="stageGoX" type="number" step="0.01" placeholder="X" title="X, мм" style="width:64px">
+      <input id="stageGoY" type="number" step="0.01" placeholder="Y" title="Y, мм" style="width:64px">
+      <button type="button" class="icon btn-secondary" data-stage="goto" title="Їхати в точку"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/></svg></button>
+    </div>
+    <div class="stage-hint">Поточне місце кадру стає початком. Точки маршруту рахуються від нього. Клавіші: стрілки — крок, Shift+стрілка — крок ×10, пробіл — стоп.</div>
     <canvas id="stageMap" class="stage-map" width="248" height="140"></canvas>
     <details open>
       <summary>Маршрут</summary>
@@ -485,6 +495,15 @@ select { border: 1px solid #444; }
         <input id="stageMinY" type="number" step="0.5" style="width:64px" title="Y від">
         <input id="stageMaxY" type="number" step="0.5" style="width:64px" title="Y до">
       </div>
+    </details>
+    <details>
+      <summary>Осі</summary>
+      <div class="stage-row">
+        <label><input id="stageSwapXY" type="checkbox"> X↔Y</label>
+        <label><input id="stageInvX" type="checkbox"> −X</label>
+        <label><input id="stageInvY" type="checkbox"> −Y</label>
+      </div>
+      <div class="stage-hint">Якщо стрілка веде не туди в кадрі. Після зміни нуль треба поставити заново.</div>
     </details>
   </aside>
   {% endif %}
