@@ -378,7 +378,7 @@ def create_user_route():
 @auth.require_permission("users:manage")
 def update_user_route(user_id):
     """
-    Change a user's roles and/or active status.
+    Change a user's roles, active status, and/or password-change requirement.
     ---
     tags:
       - Auth
@@ -403,6 +403,9 @@ def update_user_route(user_id):
             active:
               type: boolean
               description: Deactivated users cannot log in and their sessions are revoked.
+            force_password_change:
+              type: boolean
+              description: Set to false for service accounts (e.g. ERP) whose admin-set password should work without a first-login change.
     responses:
       200:
         description: Updated user summary.
@@ -421,6 +424,7 @@ def update_user_route(user_id):
             user_id,
             roles=payload.get("roles"),
             active=payload.get("active"),
+            force_password_change=payload.get("force_password_change"),
             acting_user_id=flask.g.current_user["id"],
         )
     except ValueError as exc:

@@ -87,6 +87,9 @@ tr:last-child td { border-bottom:none; }
         {% if not is_self %}
         <button type="button" class="toggle-active-btn" data-user-id="{{ user.id }}" data-active="{{ 'true' if user.active else 'false' }}">{% if user.active %}Деактивувати{% else %}Активувати{% endif %}</button>
         {% endif %}
+        {% if user.force_password_change %}
+        <button type="button" class="skip-password-change-btn" data-user-id="{{ user.id }}">Не вимагати зміну пароля</button>
+        {% endif %}
         <button type="button" class="reset-password-btn" data-user-id="{{ user.id }}" data-username="{{ user.username }}">Скинути пароль</button>
       </td>
     </tr>
@@ -150,6 +153,14 @@ document.querySelectorAll('.toggle-active-btn').forEach((button) => {
   button.addEventListener('click', async () => {
     const active = button.dataset.active !== 'true';
     if (await sendUserRequest(`/users/${button.dataset.userId}`, 'PATCH', { active })) {
+      window.location.reload();
+    }
+  });
+});
+
+document.querySelectorAll('.skip-password-change-btn').forEach((button) => {
+  button.addEventListener('click', async () => {
+    if (await sendUserRequest(`/users/${button.dataset.userId}`, 'PATCH', { force_password_change: false })) {
       window.location.reload();
     }
   });

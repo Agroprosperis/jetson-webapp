@@ -543,10 +543,12 @@ def unauthorized_response(*, html_redirect=False):
     return response
 
 
-def update_user(user_id, *, roles=None, active=None, acting_user_id=None):
+def update_user(user_id, *, roles=None, active=None, force_password_change=None, acting_user_id=None):
     clean_roles = _clean_roles(roles) if roles is not None else None
     if active is not None and not isinstance(active, bool):
         raise ValueError("Active must be a boolean.")
+    if force_password_change is not None and not isinstance(force_password_change, bool):
+        raise ValueError("force_password_change must be a boolean.")
     # The acting admin keeping their own admin role guarantees one active admin remains.
     if user_id == acting_user_id and (active is False or (clean_roles is not None and "admin" not in clean_roles)):
         raise ValueError("You cannot deactivate yourself or remove your own admin role.")
@@ -566,6 +568,11 @@ def update_user(user_id, *, roles=None, active=None, acting_user_id=None):
             connection.execute("UPDATE users SET active = ? WHERE id = ?", (int(active), user_id))
             if not active:
                 _revoke_user_refresh_tokens(connection, user_id)
+        if force_password_change is not None:
+            connection.execute(
+                "UPDATE users SET force_password_change = ? WHERE id = ?",
+                (int(force_password_change), user_id),
+            )
         connection.commit()
         return get_user_by_id(user_id)
     finally:

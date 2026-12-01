@@ -58,6 +58,8 @@ The application uses local authentication with bearer access tokens.
   start or stop analysis or enter manual spore counts.
 - New users are created by an admin and must change the initial password on first login.
   Admins can change roles, deactivate users, and reset passwords on the Users page.
+  For service accounts (e.g. ERP integration as `viewer`), the admin can turn off the
+  first-login password change so the admin-set password works with `POST /auth/login` directly.
 - Owner columns are shown only to roles that see all results.
 
 ## Upload result images to Roboflow

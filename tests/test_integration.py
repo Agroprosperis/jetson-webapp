@@ -1121,6 +1121,25 @@ class AdminUserManagementTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 403)
         self.assertTrue(json.loads(ctx.exception.read().decode("utf-8"))["password_change_required"])
 
+    def test_admin_can_skip_password_change_for_service_account(self):
+        username = f"test_erp_{uuid.uuid4().hex[:8]}"
+        _, _, body = request(
+            "POST",
+            "/users",
+            token=self.admin_token,
+            payload={"username": username, "password": TEST_USER_PASSWORD, "roles": ["viewer"]},
+        )
+        status, _, _ = request(
+            "PATCH",
+            f"/users/{json.loads(body)['id']}",
+            token=self.admin_token,
+            payload={"force_password_change": False},
+        )
+        self.assertEqual(status, 200)
+        status, data = login(username, TEST_USER_PASSWORD)
+        self.assertEqual(status, 200)
+        self.assertIn("access_token", data)
+
     def test_admin_cannot_deactivate_self(self):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             request("PATCH", f"/users/{self.admin_id}", token=self.admin_token, payload={"active": False})
