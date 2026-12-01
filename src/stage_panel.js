@@ -28,7 +28,7 @@
     ArrowLeft: ["x", -1],
     ArrowRight: ["x", 1],
   };
-  let jogging = false;
+  let press = null;
 
   let state = null;
   let applying = false;
@@ -205,12 +205,11 @@
     const button = event.target.closest("button[data-stage]");
     if (!button || !canMove) return;
     const action = button.dataset.stage;
+    if (action === "jog") return;
     noteEl.dataset.sticky = "1";
-    if (action === "jog" || action === "goto" || action === "run") markMoving();
+    if (action === "goto" || action === "run") markMoving();
     try {
-    if (action === "jog") {
-      await send("/api/stage/jog", { method: "POST", body: JSON.stringify({ axis: button.dataset.axis, sign: Number(button.dataset.sign) }) });
-    } else if (action === "goto") {
+    if (action === "goto") {
       const x = document.getElementById("stageGoX").value;
       const y = document.getElementById("stageGoY").value;
       if (x === "" || y === "") {
@@ -257,19 +256,16 @@
   });
 
   async function saveSettings() {
-    await send("/api/stage/settings", {
-      method: "PUT",
-      body: JSON.stringify({
-        speed_mm_s: Number(speedEl.value),
-        step_mm: Number(stepEl.value),
-        workspace_mm: {
-          min_x: Number(box.minX.value),
-          max_x: Number(box.maxX.value),
-          min_y: Number(box.minY.value),
-          max_y: Number(box.maxY.value),
-        },
-      }),
-    });
+    const body = { speed_mm_s: Number(speedEl.value), step_mm: Number(stepEl.value) };
+    if (!state || !state.limits_found) {
+      body.workspace_mm = {
+        min_x: Number(box.minX.value),
+        max_x: Number(box.maxX.value),
+        min_y: Number(box.minY.value),
+        max_y: Number(box.maxY.value),
+      };
+    }
+    await send("/api/stage/settings", { method: "PUT", body: JSON.stringify(body) });
   }
 
   [speedEl, stepEl, box.minX, box.maxX, box.minY, box.maxY].forEach((input) => {
@@ -300,19 +296,70 @@
     const jog = jogKeys[event.key];
     if (!jog) return;
     event.preventDefault();
-    if (jogging) return;
-    jogging = true;
-    const body = { axis: jog[0], sign: jog[1] };
-    if (event.shiftKey) body.step_mm = Math.min(Number(stepEl.value) * 10, 5);
+    if (event.repeat) return;
+    startPress(jog[0], jog[1], event.shiftKey ? Math.min(Number(stepEl.value) * 10, 5) : null);
+  });
+
+  document.addEventListener("keyup", (event) => {
+    if (jogKeys[event.key]) endPress();
+  });
+  window.addEventListener("blur", endPress);
+
+  panel.querySelectorAll('button[data-stage="jog"]').forEach((button) => {
+    button.addEventListener("pointerdown", (event) => {
+      if (!canMove || event.button !== 0) return;
+      event.preventDefault();
+      button.setPointerCapture(event.pointerId);
+      startPress(button.dataset.axis, Number(button.dataset.sign), null);
+    });
+    button.addEventListener("pointerup", endPress);
+    button.addEventListener("pointercancel", endPress);
+  });
+
+  function startPress(axis, sign, stepMm) {
+    if (press || !canMove) return;
+    const current = { axis, sign, stepMm, holding: false, beat: null };
+    press = current;
+    current.timer = setTimeout(async () => {
+      if (press !== current) return;
+      current.holding = true;
+      markMoving();
+      const started = await send("/api/stage/hold", { method: "POST", body: JSON.stringify({ axis, sign }) });
+      if (!started) return;
+      if (press !== current) {
+        send("/api/stage/hold/release", { method: "POST", body: "{}" });
+        return;
+      }
+      current.beat = setInterval(() => {
+        fetch("/api/stage/hold", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ axis, sign }),
+        }).catch(() => {});
+      }, 250);
+    }, 300);
+  }
+
+  async function endPress() {
+    if (!press) return;
+    const current = press;
+    press = null;
+    clearTimeout(current.timer);
+    clearInterval(current.beat);
+    if (current.holding) {
+      await send("/api/stage/hold/release", { method: "POST", body: "{}" });
+      return;
+    }
+    const body = { axis: current.axis, sign: current.sign };
+    if (current.stepMm) body.step_mm = current.stepMm;
     noteEl.dataset.sticky = "1";
     markMoving();
     try {
       await send("/api/stage/jog", { method: "POST", body: JSON.stringify(body) });
     } finally {
-      jogging = false;
       delete noteEl.dataset.sticky;
     }
-  });
+  }
 
   routesEl.addEventListener("change", () => {
     if (applying || !canMove || !routesEl.value) return;

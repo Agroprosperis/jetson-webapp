@@ -57,6 +57,19 @@ def api_stage_jog():
     ))
 
 
+@bp.route("/api/stage/hold", methods=["POST"])
+@auth.require_permission("stage:move")
+def api_stage_hold():
+    body = flask.request.get_json(silent=True) or {}
+    return _call(lambda: stage.get_stage().hold(body.get("axis"), body.get("sign", 1)))
+
+
+@bp.route("/api/stage/hold/release", methods=["POST"])
+@auth.require_permission("stage:move")
+def api_stage_release_hold():
+    return _call(lambda: stage.get_stage().release_hold())
+
+
 @bp.route("/api/stage/goto", methods=["POST"])
 @auth.require_permission("stage:move")
 def api_stage_goto():

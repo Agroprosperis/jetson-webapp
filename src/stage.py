@@ -18,7 +18,9 @@ TARGET = 0x03E7
 PROFILE_VELOCITY = 0x03F8
 PROFILE_ACCEL = 0x03FC
 PROFILE_DECEL = 0x03FE
+QUICK_STOP_DECEL = 0x0400
 PROFILE_POSITION_MODE = 1
+FACTORY_MODE = 3
 HOMING_MODE = 6
 HOMING_METHOD = 0x0416
 HOMING_SWITCH_SPEED = 0x0417
@@ -34,6 +36,8 @@ MAX_TRAVEL_MM = 85.0
 # 608Fh reads 131072 counts per turn, gear 1:1, lead screw 1 mm.
 UNITS_PER_MM = 131072
 ACCEL_MM_S2 = 4.0
+STOP_DECEL_MM_S2 = 20.0
+HOLD_TIMEOUT_SECONDS = 0.8
 ARRIVE_TOLERANCE_UNITS = 1311
 MIN_MOVE_UNITS = 13
 SLAVE_X = 1
@@ -58,6 +62,8 @@ class Stage:
         self._note = ""
         self._voltage = None
         self._voltage_at = 0.0
+        self._hold = None
+        self._hold_deadline = 0.0
 
     @property
     def simulated(self):
@@ -76,6 +82,7 @@ class Stage:
         axes = None
         if not self.simulated:
             try:
+                state = self._forget_if_restarted(state)
                 machine = self._machine_position(state)
                 axes = {
                     axis: self._axis_state(slave)
@@ -151,15 +158,14 @@ class Stage:
         step = state["step_mm"] if step_mm is None else float(step_mm)
         if step <= 0 or step > 5:
             raise ValueError("Крок від 0 до 5 мм")
-        self._require_motion(state)
+        state = self._require_motion(state)
         user = self._user_position(state, self._machine_position(state))
         target = {"x": user["x"], "y": user["y"]}
         target[axis] = round(user[axis] + step * sign, 4)
         return self._move_now(state, target)
 
     def move_to(self, x_mm, y_mm):
-        state = stage_store.get_state()
-        self._require_motion(state)
+        state = self._require_motion(stage_store.get_state())
         target = stage_math.clean_points([{"x": x_mm, "y": y_mm}])[0]
         return self._move_now(state, target)
 
@@ -177,15 +183,84 @@ class Stage:
                 self._busy = False
         return self.status()
 
+    def hold(self, axis, sign):
+        if axis not in ("x", "y"):
+            raise ValueError("Вісь x або y")
+        sign = 1 if int(sign) >= 0 else -1
+        with self._lock:
+            if self._busy and self._hold == (axis, sign):
+                self._hold_deadline = time.time() + HOLD_TIMEOUT_SECONDS
+                return {"holding": True}
+        state = self._require_motion(stage_store.get_state())
+        user = self._user_position(state, self._machine_position(state))
+        edge = self._workspace(state)[("max_" if sign > 0 else "min_") + axis]
+        if (edge - user[axis]) * sign < 0.01:
+            raise StageError("Стіл уже біля межі робочого вікна")
+        target = {"x": user["x"], "y": user["y"]}
+        target[axis] = edge
+        self._claim("Стіл уже їде")
+        with self._lock:
+            self._hold = (axis, sign)
+            self._hold_deadline = time.time() + HOLD_TIMEOUT_SECONDS
+            self._note = ""
+        threading.Thread(target=self._hold_worker, args=(state, user, target, axis), daemon=True).start()
+        return self.status()
+
+    def release_hold(self):
+        with self._lock:
+            self._hold_deadline = 0.0
+        return self.status()
+
+    def _hold_released(self):
+        with self._lock:
+            return self._stop.is_set() or time.time() > self._hold_deadline
+
+    def _hold_worker(self, state, user, target, axis):
+        speed = state["speed_mm_s"]
+        try:
+            if self.simulated:
+                started = time.time()
+                distance = abs(target[axis] - user[axis])
+                direction = 1 if target[axis] > user[axis] else -1
+                travelled = 0.0
+                while travelled < distance and not self._hold_released():
+                    time.sleep(0.05)
+                    travelled = min(speed * (time.time() - started), distance)
+                    point = {"x": user["x"], "y": user["y"]}
+                    point[axis] = round(user[axis] + direction * travelled, 4)
+                    self._go_to(state, point, speed)
+                return
+            slave = self._axis_slaves(state)[axis]
+            zero = state["zero_mm"] if state["zero_set"] else {"x": 0.0, "y": 0.0}
+            goal = self._axis_signs(state)[axis] * round((target[axis] + zero[axis]) * UNITS_PER_MM)
+            self._prepare_axes(speed, slaves=(slave,))
+            if self._hold_released():
+                return
+            self._write32(slave, TARGET, goal - self._read_position_units(slave))
+            self.link.write_registers(slave, CONTROLWORD, [0x5F])
+            time.sleep(0.1)
+            self.link.write_registers(slave, CONTROLWORD, [0x4F])
+            while not self._hold_released():
+                time.sleep(0.05)
+                status = self.link.read_holding(slave, STATUSWORD, 1)[0]
+                if status & 0x08:
+                    raise StageError("Аварія осі %d (стан 0x%04X)" % (slave, status))
+                if status & 0x0400 and abs(self._read_position_units(slave) - goal) <= ARRIVE_TOLERANCE_UNITS:
+                    with self._lock:
+                        self._note = "Межа робочого вікна"
+                    break
+        except Exception as exc:
+            with self._lock:
+                self._note = str(exc)
+        finally:
+            self._release_axes()
+            with self._lock:
+                self._hold = None
+                self._busy = False
+
     def stop(self):
         self._stop.set()
-        if not self.simulated:
-            for slave in (SLAVE_X, SLAVE_Y):
-                for word in (2, 0):
-                    try:
-                        self.link.write_registers(slave, CONTROLWORD, [word])
-                    except (OSError, stage_link.ModbusError):
-                        pass
+        self._release_axes()
         with self._lock:
             self._note = "Зупинено"
         return self.status()
@@ -196,6 +271,7 @@ class Stage:
                 raise StageError("Спочатку зупиніть маршрут")
         state = stage_store.get_state()
         machine = self._machine_position(state)
+        self._mark_session()
         stage_store.update_state(
             machine_x=machine["x"],
             machine_y=machine["y"],
@@ -276,9 +352,9 @@ class Stage:
         if not points:
             raise ValueError("Маршрут порожній")
         speed = state["speed_mm_s"] if speed_mm_s is None else stage_math.clean_speed(speed_mm_s)
+        state = self._require_motion(state)
         for point in points:
             self._require_inside(point, self._workspace(state))
-        self._require_motion(state)
         self._claim("Стіл уже їде")
         with self._lock:
             self._note = "Їде маршрут"
@@ -295,9 +371,8 @@ class Stage:
             for point in points:
                 if self._stop.is_set():
                     break
-                state = stage_store.get_state()
+                state = self._require_motion(stage_store.get_state())
                 self._require_inside(point, self._workspace(state))
-                self._require_motion(state)
                 self._go_to(state, point, speed)
                 if self._stop.wait(SETTLE_SECONDS):
                     break
@@ -327,6 +402,7 @@ class Stage:
 
     def _limits_worker(self):
         try:
+            stage_store.update_state(limits_set=0, zero_set=0)
             limits = {slave: self._find_axis_limits(slave) for slave in (SLAVE_X, SLAVE_Y)}
             stage_store.update_state(
                 limit_min_1=limits[1][0],
@@ -428,12 +504,12 @@ class Stage:
             if abs(target - start) > MIN_MOVE_UNITS:
                 self._move_axis(slave, start, target - start, speed)
 
-    def _prepare_axes(self, speed):
+    def _prepare_axes(self, speed, slaves=(SLAVE_X, SLAVE_Y)):
         if self.simulated:
             return
         velocity = round(speed * UNITS_PER_MM)
         accel = round(ACCEL_MM_S2 * UNITS_PER_MM)
-        for slave in (SLAVE_X, SLAVE_Y):
+        for slave in slaves:
             self.link.write_registers(slave, MODE, [PROFILE_POSITION_MODE])
             time.sleep(0.05)
             if self.link.read_holding(slave, MODE_DISPLAY, 1)[0] != PROFILE_POSITION_MODE:
@@ -441,6 +517,7 @@ class Stage:
             self._write32(slave, PROFILE_VELOCITY, velocity)
             self._write32(slave, PROFILE_ACCEL, accel)
             self._write32(slave, PROFILE_DECEL, accel)
+            self._write32(slave, QUICK_STOP_DECEL, round(STOP_DECEL_MM_S2 * UNITS_PER_MM))
             for word in (6, 7, 0x4F):
                 self.link.write_registers(slave, CONTROLWORD, [word])
                 time.sleep(0.15)
@@ -472,13 +549,13 @@ class Stage:
     def _release_axes(self):
         if self.simulated:
             return
-        for slave in (SLAVE_X, SLAVE_Y):
-            for word in (2, 0):
+        for word, pause in ((2, stage_math.MAX_SPEED_MM_S / STOP_DECEL_MM_S2 + 0.05), (0, 0.05)):
+            for slave in (SLAVE_X, SLAVE_Y):
                 try:
                     self.link.write_registers(slave, CONTROLWORD, [word])
                 except (OSError, stage_link.ModbusError):
                     pass
-                time.sleep(0.05)
+            time.sleep(pause)
 
     def _write32(self, slave, address, value):
         value &= 0xFFFFFFFF
@@ -521,8 +598,26 @@ class Stage:
     def _require_motion(self, state):
         if not self.motion_enabled:
             raise StageError(MOTION_BLOCKED)
+        state = self._forget_if_restarted(state)
         if not self.simulated and not state["zero_set"] and state["limits_mm"] is None:
             raise StageError("Спочатку поставте нуль у кадрі або знайдіть межі")
+        return state
+
+    def _forget_if_restarted(self, state):
+        if self.simulated or (state["limits_mm"] is None and not state["zero_set"]):
+            return state
+        for slave in (SLAVE_X, SLAVE_Y):
+            if self.link.read_holding(slave, MODE_DISPLAY, 1)[0] == FACTORY_MODE:
+                with self._lock:
+                    self._note = "Стіл перезапускали: межі й нуль скинуто, знайдіть межі заново"
+                return stage_store.update_state(limits_set=0, zero_set=0)
+        return state
+
+    def _mark_session(self):
+        if self.simulated:
+            return
+        for slave in (SLAVE_X, SLAVE_Y):
+            self.link.write_registers(slave, MODE, [PROFILE_POSITION_MODE])
 
     def _workspace(self, state):
         limits = state["limits_mm"]
