@@ -4,6 +4,7 @@
 <meta charset='utf-8'/>
 <title>Tilletia — Аналіз</title>
 <meta name='viewport' content='width=device-width,initial-scale=1'/>
+<link rel="icon" type="image/png" href="/static/logo_agroprosperis.png" />
 <link rel="stylesheet" href="/vendor/sweetalert2/sweetalert2.min.css" />
 <style>
 body {
@@ -63,6 +64,20 @@ header {
   align-self: stretch;
   width: 1px;
   background: #3a3a3a;
+}
+
+.brand-logo {
+  display: inline-flex;
+  align-items: center;
+  background: #fff;
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+
+.brand-logo img {
+  height: 28px;
+  width: auto;
+  display: block;
 }
 
 .site-name {
@@ -299,6 +314,7 @@ select { border: 1px solid #444; }
 
 <header>
   <div class="control-row toolbar-main">
+    <span class="brand-logo"><img src="/static/logo_agroprosperis.png" alt="Агропросперіс"></span>
     <span class="site-name"{% if not dashboard_settings.site_name %} hidden{% endif %}>{{ dashboard_settings.site_name }}</span>
 
     <select id="sourceType" style="font-weight:bold;"{% if not can_configure_dashboard %} disabled hidden{% endif %}>

@@ -4,6 +4,7 @@
 <meta charset="utf-8"/>
 <title>Tilletia Login</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
+<link rel="icon" type="image/png" href="/static/logo_agroprosperis.png" />
 <style>
 body {
   margin: 0;
@@ -21,6 +22,18 @@ body {
   border-radius: 12px;
   padding: 20px;
   box-sizing: border-box;
+}
+.brand-logo {
+  display: inline-block;
+  background: #fff;
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin-bottom: 16px;
+}
+.brand-logo img {
+  height: 36px;
+  width: auto;
+  display: block;
 }
 h1 {
   margin: 0 0 16px;
@@ -66,6 +79,7 @@ button:hover { background: #1d4ed8; }
 </head>
 <body>
 <div class="card">
+  <div class="brand-logo"><img src="/static/logo_agroprosperis.png" alt="Агропросперіс"></div>
   <h1>Tilletia App</h1>
   <form id="loginForm">
     <label for="username">Username</label>
